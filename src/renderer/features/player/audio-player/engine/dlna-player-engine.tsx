@@ -238,24 +238,43 @@ async function probeIsOpusOgg(url: string): Promise<boolean> {
     }
 }
 
-async function resolveMimeType(
+async function resolveResource(
     url: string,
     contentType?: null | string,
     suffix?: null | string,
-): Promise<string> {
-    const fromMetadata = getMimeType(url, contentType, suffix);
-    if (fromMetadata !== 'audio/mpeg') return fromMetadata;
+): Promise<{ byteSeekable?: boolean; mimeType: string }> {
+    const fallback = { mimeType: getMimeType(url, contentType, suffix) };
+    if (fallback.mimeType !== 'audio/mpeg') return fallback;
+
+    // Probe the actual playback URL, which may differ from the original used for Opus detection.
+    const chunked = isChunkedTranscodeUrl(url);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 1000);
     try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 1000);
-        const res = await fetch(url, { method: 'HEAD', signal: controller.signal });
-        clearTimeout(timeoutId);
+        const res = await fetch(url, {
+            ...(chunked ? { method: 'HEAD' } : { headers: { Range: 'bytes=0-0' } }),
+            signal: controller.signal,
+        });
+        if (!res.ok) return fallback;
         const ct = res.headers.get('content-type');
-        if (ct?.startsWith('audio/')) return ct.split(';')[0].trim();
+        const mimeType = ct?.startsWith('audio/') ? ct.split(';')[0].trim() : fallback.mimeType;
+        const range = res.headers.get('content-range');
+        // CORS may hide Content-Range, but Content-Length is safelisted.
+        const byteSeekable =
+            !chunked &&
+            mimeType === 'audio/mpeg' &&
+            res.status === 206 &&
+            (range === null
+                ? res.headers.get('content-length') === '1'
+                : /^bytes 0-0\/[1-9]\d*$/i.test(range));
+        return { byteSeekable, mimeType };
     } catch {
-        // Handle
+        return fallback;
+    } finally {
+        clearTimeout(timeoutId);
+        // Stop the download if the server ignored Range and sent the whole track.
+        controller.abort();
     }
-    return 'audio/mpeg';
 }
 
 function urisMatch(a: string, b: string): boolean {
@@ -406,9 +425,9 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
             // Ignore image URL errors
         }
         const { contentType, suffix } = song as unknown as SongWithAudioMeta;
-        const mimeType = isProxy
-            ? 'audio/mpeg'
-            : await resolveMimeType(rawUrl, contentType, suffix);
+        const resource = isProxy
+            ? { mimeType: 'audio/mpeg' }
+            : await resolveResource(rawUrl, contentType, suffix);
         const isCurrentlyPlaying = usePlayerStore.getState().player.status === PlayerStatus.PLAYING;
         const shouldAutoPlay =
             isAutoAdvancingRef.current ||
@@ -445,7 +464,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
                 artistName: song.artistName || song.artists?.[0]?.name || undefined,
                 autoPlay: shouldAutoPlay,
                 duration: currentSongDurationRef.current,
-                mimeType,
+                ...resource,
                 title: song.name,
             },
             { isMuted: props.isMuted, positionOffset, seekTo: targetSeek },
@@ -476,7 +495,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
                     } catch {
                         // Ignore image URL errors
                     }
-                    const nextMimeType = await resolveMimeType(
+                    const nextResource = await resolveResource(
                         nextUrl,
                         nextContentType,
                         nextSuffix,
@@ -486,7 +505,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
                         albumName: nextSong.album || undefined,
                         artistName: nextSong.artistName || nextSong.artists?.[0]?.name || undefined,
                         duration: nextSong.duration ? nextSong.duration / 1000 : undefined,
-                        mimeType: nextMimeType,
+                        ...nextResource,
                         title: nextSong.name,
                     });
                 } else {
@@ -537,13 +556,13 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
             } catch {
                 // Ignore image URL errors
             }
-            const mimeType = await resolveMimeType(nextUrl, nextContentType, nextSuffix);
+            const resource = await resolveResource(nextUrl, nextContentType, nextSuffix);
             dlnaPlayer.setNextUrl(nextUrl, {
                 albumArtUrl: nextArtUrl,
                 albumName: nextSong.album || undefined,
                 artistName: nextSong.artistName || nextSong.artists?.[0]?.name || undefined,
                 duration: nextSong.duration ? nextSong.duration / 1000 : undefined,
-                mimeType,
+                ...resource,
                 title: nextSong.name,
             });
         }, debounceMs);

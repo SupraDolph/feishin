@@ -23,6 +23,7 @@ export interface TrackMetadata {
     albumName?: string;
     artistName?: string;
     autoPlay?: boolean;
+    byteSeekable?: boolean;
     duration?: number;
     mimeType?: string;
     title: string;
@@ -391,7 +392,14 @@ function buildDIDL(metadata: TrackMetadata, url: string, mimeType: string): stri
     const artist = escapeXml(metadata.artistName || 'Unknown Artist');
     const album = escapeXml(metadata.albumName || 'Unknown Album');
     const art = escapeXml(metadata.albumArtUrl || '');
-    const protocolInfo = `http-get:*:${mimeType}:*`;
+    const durationMs = Math.round((metadata.duration ?? 0) * 1000);
+    const durationAttr =
+        Number.isFinite(durationMs) && durationMs > 0
+            ? ` duration="${formatDuration(durationMs / 1000)}.${String(durationMs % 1000).padStart(3, '0')}"`
+            : '';
+    // Some receivers only offer Pause and Seek when byte seeking is explicitly advertised.
+    const operations = metadata.byteSeekable ? 'DLNA.ORG_OP=01' : '*';
+    const protocolInfo = `http-get:*:${mimeType}:${operations}`;
     return `
         <DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"
                    xmlns:dc="http://purl.org/dc/elements/1.1/"
@@ -402,7 +410,7 @@ function buildDIDL(metadata: TrackMetadata, url: string, mimeType: string): stri
                 <upnp:album>${album}</upnp:album>
                 <upnp:class>object.item.audioItem.musicTrack</upnp:class>
                 <upnp:albumArtURI>${art}</upnp:albumArtURI>
-                <res protocolInfo="${protocolInfo}">${escapeXml(url)}</res>
+                <res protocolInfo="${protocolInfo}"${durationAttr}>${escapeXml(url)}</res>
             </item>
         </DIDL-Lite>
     `

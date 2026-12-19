@@ -22,6 +22,7 @@ export interface TrackMetadata {
     albumName?: string;
     artistName?: string;
     autoPlay?: boolean;
+    byteSeekable?: boolean;
     duration?: number;
     mimeType?: string;
     title: string;
